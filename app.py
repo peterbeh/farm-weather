@@ -78,6 +78,10 @@ else:
     c[3].metric("Humidity (mean)", f(cur.get("rh_mean"), ".0f") + " %")
     c[4].metric("ET₀", f(cur.get("et0"), ".1f") + " mm", help=f"Method: {cur.get('et0_method', 'n/a')}")
     c[5].metric("Soil moisture", f(cur.get("soil_moist"), ".0f") + " %")
+    if elev is not None and FARM["elevation_m"] is not None:
+        shift = agro.LAPSE_C_PER_M * (elev - FARM["elevation_m"])
+        st.caption(f"Temperatures are shifted {shift:+.2f} °C from the station ({elev:.0f} m) to the farm ({FARM['elevation_m']:.0f} m) "
+                   "using a standard 6.5 °C/km lapse rate. Local terrain can make the real difference larger or smaller.")
     if elev is None:
         st.caption("Temperatures are as measured at the station: station elevation is not set in `weather/config.py`, "
                    f"so no correction to the farm's {FARM['elevation_m']} m is applied (≈0.65 °C per 100 m).")
