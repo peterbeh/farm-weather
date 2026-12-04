@@ -1,130 +1,217 @@
-"""Agricultural metrics from daily station data."""
-from __future__ import annotations
+"""Farm weather + agronomy dashboard.   streamlit run app.py"""
+import json
 
-import math
-
-import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
 
-from .config import FARM, WIND_HEIGHT_M
+from weather import agro, store
+from weather.config import FARM, PRIMARY, STATIONS, STATION_COLORS
 
-KN_TO_MS = 0.514444
-WH_TO_MJ = 0.0036
-LAPSE_C_PER_M = 0.0065
+LABEL = {s["key"]: s["label"] for s in STATIONS}
+INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 
-
-def wide(daily: pd.DataFrame, station_key: str) -> pd.DataFrame:
-    """One row per date, friendly columns, for one station."""
-    d = daily[daily.station_key == station_key]
-    if d.empty:
-        return pd.DataFrame()
-
-    def col(param, stat):
-        s = d[d.param == param].drop_duplicates("date", keep="last").set_index("date")[stat]
-        return s
-
-    out = pd.DataFrame({
-        "tmean": col("AT", "mean"), "tmax": col("AT", "max"), "tmin": col("AT", "min"),
-        "rh_mean": col("RH", "mean"), "rh_min": col("RH", "min"),
-        "dewpoint": col("DP", "mean"), "rain": col("RAIN", "sum"),
-        "rs_mj": col("SR", "max") * WH_TO_MJ,  # SR is a running Wh/m2 total that resets in the evening
-        "wind_ms": col("SA", "mean") * KN_TO_MS, "gust_ms": col("RA", "max") * KN_TO_MS,
-        "soil_moist": col("SM", "mean"), "soil_temp": col("ST", "mean"),
-        "leaf_wet_h": col("LW", "aux"), "rh90_h": col("RH", "aux"), "heat_h": col("AT", "aux"),
-        "n_at": col("AT", "n"),
-    })
-    return out.sort_index().dropna(how="all")
+st.set_page_config(page_title="Farm weather - Armenia, Sonsonate", layout="wide")
 
 
-def adjust_temp_to_farm(df: pd.DataFrame, station_elev_m: float | None, farm_elev_m: float | None = FARM["elevation_m"]) -> pd.DataFrame:
-    """Shift temperatures with a 6.5 C/km lapse rate. No-op unless the station elevation is known."""
-    if station_elev_m is None or farm_elev_m is None:
-        return df
-    shift = LAPSE_C_PER_M * (station_elev_m - farm_elev_m)
-    df = df.copy()
-    for c in ("tmean", "tmax", "tmin", "dewpoint"):
-        if c in df:
-            df[c] = df[c] + shift
-    return df
+@st.cache_data(ttl=900)
+def load():
+    meta = json.loads(store.META_FILE.read_text()) if store.META_FILE.exists() else {}
+    return store.load(), meta
 
 
-def gdd(tmax: pd.Series, tmin: pd.Series, base: float = 10.0, upper: float = 30.0) -> pd.Series:
-    """Growing degree days, modified method (temps clamped to [base, upper])."""
-    hi = tmax.clip(lower=base, upper=upper)
-    lo = tmin.clip(lower=base, upper=upper)
-    return (hi + lo) / 2 - base
+def temp_axis(fig, *series):
+    """Label the y-axis in both units: '28 °C (82 °F)'."""
+    vals = pd.concat([pd.Series(x) for x in series]).dropna()
+    if vals.empty:
+        return fig
+    lo, hi = float(vals.min()), float(vals.max())
+    step = next(t for t in (1, 2, 5, 10, 20) if (hi - lo) / t <= 6)
+    start = int(lo // step) * step
+    ticks = [start + i * step for i in range(int((hi - start) // step) + 2)]
+    fig.update_yaxes(tickvals=ticks, ticktext=[f"{t:.0f} °C ({agro.c2f(t):.0f} °F)" for t in ticks])
+    return fig
 
 
-def _e0(t):
-    return 0.6108 * np.exp(17.27 * t / (t + 237.3))
+def tline(fig, x, y, name, color, **kw):
+    """Temperature line whose hover shows both units."""
+    fig.add_scatter(x=x, y=y, name=name, line=dict(color=color, width=2), customdata=agro.c2f(y),
+                    hovertemplate="%{y:.1f} °C (%{customdata:.1f} °F)", **kw)
 
 
-def _ra(lat_deg: float, doy) -> np.ndarray:
-    """Extraterrestrial radiation, MJ/m2/day (FAO-56 eq. 21)."""
-    phi = math.radians(lat_deg)
-    doy = np.asarray(doy, dtype=float)
-    dr = 1 + 0.033 * np.cos(2 * np.pi * doy / 365)
-    dec = 0.409 * np.sin(2 * np.pi * doy / 365 - 1.39)
-    ws = np.arccos(np.clip(-math.tan(phi) * np.tan(dec), -1, 1))
-    return 24 * 60 / np.pi * 0.0820 * dr * (ws * np.sin(phi) * np.sin(dec) + np.cos(phi) * np.cos(dec) * np.sin(ws))
+def style(fig, title, ytitle, h=340):
+    fig.update_layout(title=dict(text=title, font=dict(size=15, color=INK)), height=h, template="simple_white",
+                      margin=dict(l=10, r=10, t=50, b=10), yaxis_title=ytitle, hovermode="x unified",
+                      legend=dict(orientation="h", y=-0.2), font=dict(color=MUTED))
+    fig.update_yaxes(gridcolor=GRID, zeroline=False)
+    fig.update_xaxes(showgrid=False)
+    return fig
 
 
-def et0(df: pd.DataFrame, lat: float = FARM["lat"], z: float = FARM["elevation_m"]) -> pd.DataFrame:
-    """Reference ET (mm/day). FAO-56 Penman-Monteith when radiation, humidity and wind exist; else Hargreaves."""
-    idx = pd.DatetimeIndex(df.index)
-    ra = pd.Series(_ra(lat, idx.dayofyear), index=df.index)
-    nan = pd.Series(np.nan, index=df.index)
-    tmax, tmin = df.get("tmax", nan), df.get("tmin", nan)
-    tmean = df.get("tmean", nan).fillna((tmax + tmin) / 2)
-    harg = 0.0023 * (tmean + 17.8) * np.sqrt((tmax - tmin).clip(lower=0)) * ra * 0.408
+daily, meta = load()
+st.title("Farm weather & agronomy")
+st.caption(f"{FARM['name']} · ~{FARM['elevation_m']} m · data: SNET / MARN El Salvador (preliminary, subject to verification)")
 
-    rs, rh, uz = df.get("rs_mj", nan), df.get("rh_mean", nan), df.get("wind_ms", nan)
-    u2 = uz * 4.87 / math.log(67.8 * WIND_HEIGHT_M - 5.42)
-    P = 101.3 * ((293 - 0.0065 * z) / 293) ** 5.26
-    gamma = 0.000665 * P
-    delta = 4098 * _e0(tmean) / (tmean + 237.3) ** 2
-    es = (_e0(tmax) + _e0(tmin)) / 2
-    ea = rh / 100 * es
-    rso = (0.75 + 2e-5 * z) * ra
-    rnl = 4.903e-9 * (((tmax + 273.16) ** 4 + (tmin + 273.16) ** 4) / 2) * (0.34 - 0.14 * np.sqrt(ea)) \
-        * (1.35 * (rs / rso).clip(0.3, 1.0) - 0.35)
-    rn = 0.77 * rs - rnl
-    pm = (0.408 * delta * rn + gamma * 900 / (tmean + 273) * u2 * (es - ea)) / (delta + gamma * (1 + 0.34 * u2))
-    ok = rs.between(1, 35) & pm.notna()
-    et = pm.where(ok, harg).clip(lower=0)
-    method = pd.Series(np.where(ok, "Penman-Monteith", np.where(harg.notna(), "Hargreaves", "")), index=df.index)
-    return pd.DataFrame({"et0": et, "et0_method": method})
+if daily.empty:
+    st.warning("No data yet. Run `python -m weather.collector --days 7`, or enable the GitHub Action.")
+    st.stop()
 
+with st.sidebar:
+    st.header("Settings")
+    window = st.slider("Days to show", 7, 120, 30)
+    st.subheader("Crop thresholds")
+    base = st.number_input("GDD base temp (°C)", value=10.0)
+    upper = st.number_input("GDD upper cut-off (°C)", value=30.0)
+    heat = st.number_input("Heat-stress threshold (°C)", value=32.0)
+    st.caption(f"= {agro.c2f(heat):.1f} °F")
+    st.caption("Defaults are generic. Set them for the crop you plant.")
 
-def rain_stats(rain: pd.Series) -> dict:
-    r = rain.dropna().sort_index()
-    if r.empty:
-        return {}
-    last = r.index.max()
-    win = lambda n: float(r[r.index > last - pd.Timedelta(days=n)].sum())  # noqa: E731
-    dry = 0
-    for v in r.iloc[::-1]:
-        if v < 1.0:
-            dry += 1
-        else:
-            break
-    return {"last_date": last, "last_day": float(r.iloc[-1]), "7d": win(7), "30d": win(30), "dry_days": dry,
-            "days_available": len(r)}
+# -------- primary station (temperature, humidity, solar ...)
+wp = agro.wide(daily, PRIMARY)
+elev = next((s["elevation_m"] for s in STATIONS if s["key"] == PRIMARY), None)
+wp_adj = agro.adjust_temp_to_farm(wp, elev) if not wp.empty else wp
+if not wp.empty:
+    wp_adj = wp_adj.join(agro.et0(wp_adj))
+    wp_adj["gdd"] = agro.gdd(wp_adj["tmax"], wp_adj["tmin"], base, upper)
+    complete = wp_adj[wp_adj["n_at"].fillna(0) >= 120]  # ~144 readings/day at 10 min
+    cur = (complete if not complete.empty else wp_adj).iloc[-1]
+    cur_date = (complete if not complete.empty else wp_adj).index[-1]
+else:
+    cur = pd.Series(dtype=float)
+    cur_date = daily["date"].max()
 
+EMPTY = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+rain = {k: agro.wide(daily, k).get("rain", EMPTY) for k in LABEL}
+rain = {k: (v.dropna() if len(v) else EMPTY) for k, v in rain.items()}
+rstat = agro.rain_stats(rain.get(PRIMARY, EMPTY))
 
-def alerts(row: pd.Series, rain: dict, heat_c=32.0, heavy_mm=50.0, dry_days=7) -> list[tuple[str, str]]:
-    """(level, message). Generic heuristics - tune thresholds for the crop."""
-    out = []
-    g = lambda k: row.get(k) if row is not None and pd.notna(row.get(k)) else None  # noqa: E731
-    if g("tmax") is not None and g("tmax") >= heat_c:
-        out.append(("warn", f"Heat stress risk: max {g('tmax'):.1f} °C (threshold {heat_c:.0f} °C)"))
-    tm = g("tmean")
-    if g("leaf_wet_h") is not None and g("leaf_wet_h") >= 8 and tm is not None and 18 <= tm <= 28:
-        out.append(("warn", f"Fungal pressure: {g('leaf_wet_h'):.0f} h leaf wetness at {tm:.1f} °C mean"))
-    elif g("rh90_h") is not None and g("rh90_h") >= 12 and tm is not None and 18 <= tm <= 28:
-        out.append(("info", f"Humid conditions: {g('rh90_h'):.0f} h at RH ≥ 90 % (proxy for disease pressure)"))
-    if rain and rain.get("last_day", 0) >= heavy_mm:
-        out.append(("warn", f"Heavy rain: {rain['last_day']:.0f} mm in one day (erosion / waterlogging risk)"))
-    if rain and rain.get("dry_days", 0) >= dry_days:
-        out.append(("info", f"Dry spell: {rain['dry_days']} consecutive days under 1 mm"))
-    return out
+# -------- headline
+st.subheader(f"Latest complete day: {cur_date:%a %d %b %Y} · {LABEL[PRIMARY]}")
+if wp.empty:
+    st.error(f"{LABEL[PRIMARY]} returned no data. Check the Data status tab.")
+else:
+    f = lambda v, fmt: "n/a" if pd.isna(v) else format(v, fmt)  # noqa: E731
+    c = st.columns(3)
+    c[0].metric("Max temp", agro.fmt_temp(cur.get("tmax")))
+    c[1].metric("Min temp", agro.fmt_temp(cur.get("tmin")))
+    c[2].metric("Rain", f(cur.get("rain"), ".1f") + " mm")
+    c = st.columns(3)
+    c[0].metric("Humidity (mean)", f(cur.get("rh_mean"), ".0f") + " %")
+    c[1].metric("ET₀", f(cur.get("et0"), ".1f") + " mm", help=f"Method: {cur.get('et0_method', 'n/a')}")
+    c[2].metric("Soil moisture", f(cur.get("soil_moist"), ".0f") + " %")
+    if elev is not None and FARM["elevation_m"] is not None:
+        shift = agro.LAPSE_C_PER_M * (elev - FARM["elevation_m"])
+        st.caption(f"Temperatures are shifted {agro.fmt_delta(shift)} from the station ({elev:.0f} m) to the farm ({FARM['elevation_m']:.0f} m) "
+                   "using a standard 6.5 °C/km lapse rate. Local terrain can make the real difference larger or smaller.")
+    if elev is None:
+        st.caption("Temperatures are as measured at the station: station elevation is not set in `weather/config.py`, "
+                   f"so no correction to the farm's {FARM['elevation_m']} m is applied (≈0.65 °C per 100 m).")
+
+    al = agro.alerts(cur, rstat, heat_c=heat)
+    if not al:
+        st.success("No alerts from the generic rules.")
+    for lvl, msg in al:
+        (st.warning if lvl == "warn" else st.info)(msg)
+
+tabs = st.tabs(["Rainfall", "Temperature & humidity", "Water balance", "Crop & disease", "Data status"])
+since = daily["date"].max() - pd.Timedelta(days=window - 1)
+
+# -------- rainfall: four stations
+with tabs[0]:
+    fig = go.Figure()
+    for k, s in rain.items():
+        if s.empty:
+            continue
+        s = s[pd.DatetimeIndex(s.index) >= since]
+        if not s.empty:
+            fig.add_bar(x=s.index, y=s.values, name=LABEL[k], marker_color=STATION_COLORS[k],
+                        hovertemplate="%{y:.1f} mm")
+    fig.update_layout(barmode="group", bargap=0.25)
+    st.plotly_chart(style(fig, "Daily rainfall by station", "mm"), use_container_width=True)
+    missing = [LABEL[k] for k, v in rain.items() if v.empty]
+    if missing:
+        st.warning("No rainfall data stored yet for: " + ", ".join(missing) + ". See the Data status tab.")
+    rows = []
+    for k, s in rain.items():
+        r = agro.rain_stats(s) if len(s) else {}
+        if r:
+            rows.append({"Station": LABEL[k], "Last day (mm)": r["last_day"], "7 d (mm)": r["7d"],
+                         "30 d (mm)": r["30d"], "Dry days": r["dry_days"], "Days of data": r["days_available"]})
+    if rows:
+        st.dataframe(pd.DataFrame(rows).round(1), hide_index=True, use_container_width=True)
+        st.caption("7 d / 30 d totals are only complete once the archive covers that many days; check 'Days of data'. "
+                   "Stations that disagree strongly are normal in the rainy season (convective storms are local).")
+
+# -------- temperature & humidity
+with tabs[1]:
+    if wp.empty:
+        st.info("No temperature data.")
+    else:
+        d = wp_adj[wp_adj.index >= since]
+        fig = go.Figure()
+        tline(fig, d.index, d["tmax"], "Max", "#f47230")
+        tline(fig, d.index, d["tmin"], "Min", "#257de0", fill="tonexty", fillcolor="rgba(37,125,224,0.10)")
+        fig.add_hline(y=heat, line_dash="dot", line_color=MUTED, annotation_text=f"heat stress {agro.fmt_temp(heat, 0)}")
+        temp_axis(fig, d["tmax"], d["tmin"], pd.Series([heat]))
+        st.plotly_chart(style(fig, f"{LABEL[PRIMARY]}: daily temperature range", ""), use_container_width=True)
+        fig = go.Figure()
+        fig.add_scatter(x=d.index, y=d["rh_mean"], name="Mean RH", line=dict(color="#257de0", width=2))
+        fig.add_scatter(x=d.index, y=d["rh_min"], name="Min RH", line=dict(color="#00b894", width=2))
+        st.plotly_chart(style(fig, f"{LABEL[PRIMARY]}: relative humidity", "%"), use_container_width=True)
+
+# -------- water balance
+with tabs[2]:
+    if wp.empty or "et0" not in wp_adj:
+        st.info("Needs temperature data from the primary station.")
+    else:
+        d = wp_adj[wp_adj.index >= since].copy()
+        d["bal"] = (d["rain"].fillna(0) - d["et0"]).cumsum()
+        fig = go.Figure()
+        fig.add_bar(x=d.index, y=d["rain"], name="Rain", marker_color="#257de0")
+        fig.add_scatter(x=d.index, y=d["et0"], name="ET₀", line=dict(color="#f47230", width=2))
+        st.plotly_chart(style(fig, "Rain vs reference evapotranspiration", "mm/day"), use_container_width=True)
+        fig = go.Figure()
+        fig.add_scatter(x=d.index, y=d["bal"], name="Cumulative rain − ET₀", line=dict(color="#00b894", width=2))
+        st.plotly_chart(style(fig, "Cumulative rain minus ET₀ over the window", "mm"), use_container_width=True)
+        st.caption("ET₀ is the water demand of a reference grass surface, not your crop. Multiply by a crop coefficient "
+                   "(Kc) for crop demand. Rain here is from the Zapotitán gauge only, and ignores runoff and irrigation.")
+
+# -------- crop & disease
+with tabs[3]:
+    if wp.empty:
+        st.info("No data.")
+    else:
+        d = wp_adj[wp_adj.index >= since]
+        fig = go.Figure()
+        fig.add_scatter(x=d.index, y=d["gdd"].cumsum(), name="Cumulative GDD", line=dict(color="#257de0", width=2))
+        st.plotly_chart(style(fig, f"Growing degree days since {d.index.min():%d %b} (base {base:.0f} / cap {upper:.0f} °C)", "°C·day"),
+                        use_container_width=True)
+        a, b = st.columns(2)
+        with a:
+            fig = go.Figure()
+            col = "leaf_wet_h" if d["leaf_wet_h"].notna().any() else "rh90_h"
+            fig.add_bar(x=d.index, y=d[col], marker_color="#00b894", name="hours")
+            st.plotly_chart(style(fig, "Hours leaf wetness" if col == "leaf_wet_h" else "Hours at RH ≥ 90 % (leaf-wetness proxy)", "h/day"),
+                            use_container_width=True)
+        with b:
+            fig = go.Figure()
+            fig.add_scatter(x=d.index, y=d["soil_moist"], name="Soil moisture", line=dict(color="#f2a600", width=2))
+            st.plotly_chart(style(fig, "Soil moisture", "%"), use_container_width=True)
+        st.caption("Soil moisture is a raw sensor % at an unknown depth/calibration: read it as a trend, not an absolute irrigation trigger.")
+
+# -------- data status
+with tabs[4]:
+    st.write(f"Last collection (UTC): **{meta.get('updated_utc', 'unknown')}**")
+    rows = []
+    for s in meta.get("stations", []):
+        sub = daily[daily.station_key == s["key"]]
+        rows.append({"Station": s["label"], "SNET id": s["id"], "Matched by name": s["id_verified_by_name"],
+                     "SNET name": s["snet_name"], "Lat": s["lat"], "Lon": s["lon"],
+                     "Parameters": ", ".join(s["params"] or []), "Days stored": sub["date"].nunique(),
+                     "Latest day": sub["date"].max().date() if not sub.empty else None})
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    st.markdown("**Caveats.** SNET data are preliminary. SNET shows roughly the last 7 days only, so history builds up "
+                "from the day the collector first ran. Stations other than Zapotitán may be rain-only.")
+    with st.expander("Raw daily table"):
+        st.dataframe(daily.sort_values(["date", "station_key", "param"], ascending=[False, True, True]), use_container_width=True)
