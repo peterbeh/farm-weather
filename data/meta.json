@@ -1,0 +1,74 @@
+{
+ "updated_utc": "2026-12-04T18:26:36+00:00",
+ "stations": [
+  {
+   "key": "zapotitan",
+   "label": "AgrC Zapotit\u00e1n",
+   "id": 150,
+   "snet_name": "AgrC Zapotitan",
+   "lat": 13.7682,
+   "lon": -89.4119,
+   "params": [
+    "AT",
+    "BP",
+    "DA",
+    "DI",
+    "DP",
+    "HR",
+    "LW",
+    "PC",
+    "RA",
+    "RH",
+    "RI",
+    "SA",
+    "SI",
+    "SM",
+    "SR",
+    "ST"
+   ],
+   "id_verified_by_name": true
+  },
+  {
+   "key": "san_julian",
+   "label": "San Juli\u00e1n",
+   "id": 113,
+   "snet_name": "San Julian",
+   "lat": 13.69495,
+   "lon": -89.57281,
+   "params": [
+    "BA",
+    "PC",
+    "PP"
+   ],
+   "id_verified_by_name": true
+  },
+  {
+   "key": "izalco",
+   "label": "Izalco",
+   "id": 111,
+   "snet_name": "Izalco",
+   "lat": 13.75686,
+   "lon": -89.70297,
+   "params": [
+    "BA",
+    "PC",
+    "PP"
+   ],
+   "id_verified_by_name": true
+  },
+  {
+   "key": "paso_del_oso",
+   "label": "Paso del Oso",
+   "id": 143,
+   "snet_name": "Paso del Oso",
+   "lat": 14.091,
+   "lon": -89.416,
+   "params": [
+    "BA",
+    "HG",
+    "PC"
+   ],
+   "id_verified_by_name": true
+  }
+ ]
+}
