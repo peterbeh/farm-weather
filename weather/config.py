@@ -1,7 +1,8 @@
 """Farm + station configuration. Edit this file, not the code."""
 
-# Approximate: Armenia, Sonsonate. Replace with your surveyed coordinates.
-FARM = {"name": "Finca, Armenia (Sonsonate)", "lat": 13.745, "lon": -89.502, "elevation_m": 350}
+# Approximate: Armenia, Sonsonate. elevation_m=475 is the Armenia reference elevation (1558 ft); replace with the
+# surveyed elevation of the planting site once checked.
+FARM = {"name": "Finca, Armenia (Sonsonate)", "lat": 13.745, "lon": -89.502, "elevation_m": 475}
 
 # Station IDs are DISCOVERED at run time by matching `match` (accent/case-insensitive)
 # against the names on SNET's parametros.php.  `id_hint` values come from an earlier
@@ -10,10 +11,10 @@ FARM = {"name": "Finca, Armenia (Sonsonate)", "lat": 13.745, "lon": -89.502, "el
 # `elevation_m`: fill in if known (SNET does not publish it on that page). It enables
 # a lapse-rate temperature correction to the farm elevation.
 STATIONS = [
-    {"key": "zapotitan", "label": "AgrC Zapotitán", "match": ["zapotitan"], "id_hint": 150, "elevation_m": None},
-    {"key": "san_julian", "label": "San Julián", "match": ["san julian"], "id_hint": 113, "elevation_m": None},
-    {"key": "izalco", "label": "Izalco", "match": ["izalco"], "id_hint": 111, "elevation_m": None},
-    {"key": "paso_del_oso", "label": "Paso del Oso", "match": ["paso del oso"], "id_hint": 143, "elevation_m": None},
+    {"key": "zapotitan", "label": "AgrC Zapotitán", "match": ["zapotitan"], "id_hint": 150, "elevation_m": 461.5},
+    {"key": "san_julian", "label": "San Julián", "match": ["san julian"], "id_hint": 113, "elevation_m": 522.1},
+    {"key": "izalco", "label": "Izalco", "match": ["izalco"], "id_hint": 111, "elevation_m": 440.1},
+    {"key": "paso_del_oso", "label": "Paso del Oso", "match": ["paso del oso"], "id_hint": 143, "elevation_m": 310.0},
 ]
 # Station colours follow the entity (validated categorical slots 1-4).
 STATION_COLORS = {"zapotitan": "#257de0", "san_julian": "#f47230", "izalco": "#00b894", "paso_del_oso": "#f2a600"}
