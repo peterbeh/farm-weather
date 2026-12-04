@@ -60,8 +60,10 @@ else:
     cur = pd.Series(dtype=float)
     cur_date = daily["date"].max()
 
-rain = {k: agro.wide(daily, k).get("rain", pd.Series(dtype=float)) for k in LABEL}
-rstat = agro.rain_stats(rain.get(PRIMARY, pd.Series(dtype=float)))
+EMPTY = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+rain = {k: agro.wide(daily, k).get("rain", EMPTY) for k in LABEL}
+rain = {k: (v.dropna() if len(v) else EMPTY) for k, v in rain.items()}
+rstat = agro.rain_stats(rain.get(PRIMARY, EMPTY))
 
 # -------- headline
 st.subheader(f"Latest complete day: {cur_date:%a %d %b %Y} · {LABEL[PRIMARY]}")
@@ -93,15 +95,20 @@ since = daily["date"].max() - pd.Timedelta(days=window - 1)
 with tabs[0]:
     fig = go.Figure()
     for k, s in rain.items():
-        s = s[s.index >= since]
+        if s.empty:
+            continue
+        s = s[pd.DatetimeIndex(s.index) >= since]
         if not s.empty:
             fig.add_bar(x=s.index, y=s.values, name=LABEL[k], marker_color=STATION_COLORS[k],
                         hovertemplate="%{y:.1f} mm")
     fig.update_layout(barmode="group", bargap=0.25)
     st.plotly_chart(style(fig, "Daily rainfall by station", "mm"), use_container_width=True)
+    missing = [LABEL[k] for k, v in rain.items() if v.empty]
+    if missing:
+        st.warning("No rainfall data stored yet for: " + ", ".join(missing) + ". See the Data status tab.")
     rows = []
     for k, s in rain.items():
-        r = agro.rain_stats(s)
+        r = agro.rain_stats(s) if len(s) else {}
         if r:
             rows.append({"Station": LABEL[k], "Last day (mm)": r["last_day"], "7 d (mm)": r["7d"],
                          "30 d (mm)": r["30d"], "Dry days": r["dry_days"], "Days of data": r["days_available"]})
