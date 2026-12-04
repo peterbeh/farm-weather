@@ -20,6 +20,25 @@ def load():
     return store.load(), meta
 
 
+def temp_axis(fig, *series):
+    """Label the y-axis in both units: '28 °C (82 °F)'."""
+    vals = pd.concat([pd.Series(x) for x in series]).dropna()
+    if vals.empty:
+        return fig
+    lo, hi = float(vals.min()), float(vals.max())
+    step = next(t for t in (1, 2, 5, 10, 20) if (hi - lo) / t <= 6)
+    start = int(lo // step) * step
+    ticks = [start + i * step for i in range(int((hi - start) // step) + 2)]
+    fig.update_yaxes(tickvals=ticks, ticktext=[f"{t:.0f} °C ({agro.c2f(t):.0f} °F)" for t in ticks])
+    return fig
+
+
+def tline(fig, x, y, name, color, **kw):
+    """Temperature line whose hover shows both units."""
+    fig.add_scatter(x=x, y=y, name=name, line=dict(color=color, width=2), customdata=agro.c2f(y),
+                    hovertemplate="%{y:.1f} °C (%{customdata:.1f} °F)", **kw)
+
+
 def style(fig, title, ytitle, h=340):
     fig.update_layout(title=dict(text=title, font=dict(size=15, color=INK)), height=h, template="simple_white",
                       margin=dict(l=10, r=10, t=50, b=10), yaxis_title=ytitle, hovermode="x unified",
@@ -44,6 +63,7 @@ with st.sidebar:
     base = st.number_input("GDD base temp (°C)", value=10.0)
     upper = st.number_input("GDD upper cut-off (°C)", value=30.0)
     heat = st.number_input("Heat-stress threshold (°C)", value=32.0)
+    st.caption(f"= {agro.c2f(heat):.1f} °F")
     st.caption("Defaults are generic. Set them for the crop you plant.")
 
 # -------- primary station (temperature, humidity, solar ...)
@@ -70,17 +90,18 @@ st.subheader(f"Latest complete day: {cur_date:%a %d %b %Y} · {LABEL[PRIMARY]}")
 if wp.empty:
     st.error(f"{LABEL[PRIMARY]} returned no data. Check the Data status tab.")
 else:
-    c = st.columns(6)
     f = lambda v, fmt: "n/a" if pd.isna(v) else format(v, fmt)  # noqa: E731
-    c[0].metric("Max temp", f(cur.get("tmax"), ".1f") + " °C")
-    c[1].metric("Min temp", f(cur.get("tmin"), ".1f") + " °C")
+    c = st.columns(3)
+    c[0].metric("Max temp", agro.fmt_temp(cur.get("tmax")))
+    c[1].metric("Min temp", agro.fmt_temp(cur.get("tmin")))
     c[2].metric("Rain", f(cur.get("rain"), ".1f") + " mm")
-    c[3].metric("Humidity (mean)", f(cur.get("rh_mean"), ".0f") + " %")
-    c[4].metric("ET₀", f(cur.get("et0"), ".1f") + " mm", help=f"Method: {cur.get('et0_method', 'n/a')}")
-    c[5].metric("Soil moisture", f(cur.get("soil_moist"), ".0f") + " %")
+    c = st.columns(3)
+    c[0].metric("Humidity (mean)", f(cur.get("rh_mean"), ".0f") + " %")
+    c[1].metric("ET₀", f(cur.get("et0"), ".1f") + " mm", help=f"Method: {cur.get('et0_method', 'n/a')}")
+    c[2].metric("Soil moisture", f(cur.get("soil_moist"), ".0f") + " %")
     if elev is not None and FARM["elevation_m"] is not None:
         shift = agro.LAPSE_C_PER_M * (elev - FARM["elevation_m"])
-        st.caption(f"Temperatures are shifted {shift:+.2f} °C from the station ({elev:.0f} m) to the farm ({FARM['elevation_m']:.0f} m) "
+        st.caption(f"Temperatures are shifted {agro.fmt_delta(shift)} from the station ({elev:.0f} m) to the farm ({FARM['elevation_m']:.0f} m) "
                    "using a standard 6.5 °C/km lapse rate. Local terrain can make the real difference larger or smaller.")
     if elev is None:
         st.caption("Temperatures are as measured at the station: station elevation is not set in `weather/config.py`, "
@@ -128,11 +149,11 @@ with tabs[1]:
     else:
         d = wp_adj[wp_adj.index >= since]
         fig = go.Figure()
-        fig.add_scatter(x=d.index, y=d["tmax"], name="Max", line=dict(color="#f47230", width=2))
-        fig.add_scatter(x=d.index, y=d["tmin"], name="Min", line=dict(color="#257de0", width=2),
-                        fill="tonexty", fillcolor="rgba(37,125,224,0.10)")
-        fig.add_hline(y=heat, line_dash="dot", line_color=MUTED, annotation_text=f"heat stress {heat:.0f} °C")
-        st.plotly_chart(style(fig, f"{LABEL[PRIMARY]}: daily temperature range", "°C"), use_container_width=True)
+        tline(fig, d.index, d["tmax"], "Max", "#f47230")
+        tline(fig, d.index, d["tmin"], "Min", "#257de0", fill="tonexty", fillcolor="rgba(37,125,224,0.10)")
+        fig.add_hline(y=heat, line_dash="dot", line_color=MUTED, annotation_text=f"heat stress {agro.fmt_temp(heat, 0)}")
+        temp_axis(fig, d["tmax"], d["tmin"], pd.Series([heat]))
+        st.plotly_chart(style(fig, f"{LABEL[PRIMARY]}: daily temperature range", ""), use_container_width=True)
         fig = go.Figure()
         fig.add_scatter(x=d.index, y=d["rh_mean"], name="Mean RH", line=dict(color="#257de0", width=2))
         fig.add_scatter(x=d.index, y=d["rh_min"], name="Min RH", line=dict(color="#00b894", width=2))
